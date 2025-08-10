@@ -1,0 +1,478 @@
+{
+  "name": "My workflow 2",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "whatsapp-bot",
+        "options": {}
+      },
+      "id": "f2c3e11b-ed83-4df5-a493-5660882d3c8b",
+      "name": "Webhook - Receive WhatsApp Message",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [
+        -320,
+        128
+      ],
+      "webhookDescription": "https://live-kid-nationally.ngrok-free.app/webhook",
+      "webhookMethods": {
+        "POST": true
+      },
+      "webhookId": "6222bed6-fb29-4d83-839e-fc88346d61e7"
+    },
+    {
+      "parameters": {
+        "functionCode": "// Access the WhatsApp message body safely\nconst body = (items[0].json.query?.Body || \"\").trim();\n\n// If body is empty, stop here\nif (!body) {\n  return [{ json: { error: \"No message body found\" } }];\n}\n\n// Split the command and parameters\nconst parts = body.split(/\\s+/); // split by spaces\nconst command = parts[0]?.toUpperCase() || \"\";\nconst folderId = parts[1] || \"\";\n\n// Return parsed values\nreturn [\n  {\n    json: {\n      originalMessage: body,\n      command,\n      folderId\n    }\n  }\n];\n"
+      },
+      "id": "ae9ad1d5-5abf-4a22-b5da-f593e58768f1",
+      "name": "Parse Command",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        48,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "operation": "list",
+        "options": {}
+      },
+      "id": "c9fad018-d83b-4965-a8b9-1f10c87ef738",
+      "name": "Google Drive - List Files",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 1,
+      "position": [
+        560,
+        -32
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "oSPIo1IRdfLPaaHR",
+          "name": "Google Drive account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "// Format List Reply (returns one item per outgoing WhatsApp message chunk)\n\n// 1) Collect file objects from input\nconst input = $input.all();\nlet files = [];\n\n// Case A: single input containing an array at json.files\nif (input.length === 1 && Array.isArray(input[0].json.files)) {\n  files = input[0].json.files;\n} else {\n  // Case B: each input item represents a file (common for Google Drive list)\n  files = input.map(it => it.json);\n}\n\n// 2) Try to find the sender (From number) from webhook input or current item\nfunction findSender() {\n  // Prefer explicit fields if present on current item\n  if ($json && $json.From) return $json.From;\n  if ($json && $json.from) return $json.from;\n\n  // Try referencing the webhook node. REPLACE 'Twilio Webhook' with your webhook node's name if different.\n  try {\n    const webhook = $items('Twilio Webhook', 0); // <-- change node name if your webhook node is named differently\n    if (webhook && webhook.json) {\n      return webhook.json.query?.From || webhook.json.body?.From || webhook.json.From || '';\n    }\n  } catch (e) {\n    // ignore if not found\n  }\n\n  // fallback: try to find From inside first input item structure\n  if (input[0] && input[0].json) {\n    return input[0].json.query?.From || input[0].json.body?.From || input[0].json.From || '';\n  }\n\n  return '';\n}\n\nconst fromNumber = findSender();\n\n// 3) If no files found -> return one message\nif (!files || files.length === 0) {\n  const msg = '📂 No files found in this folder.';\n  return [{ json: { reply: msg, to: fromNumber } }];\n}\n\n// 4) Build lines for each file\nconst lines = files.map((f, i) => {\n  const name = f.name || f.fileName || f.title || 'Unnamed';\n  const id = f.id || f.fileId || '';\n  return `${i + 1}. ${name}${id ? ' (' + id + ')' : ''}`;\n});\n\n// 5) Chunk lines into pieces under the safe limit\nconst SAFE_CHUNK_SIZE = 1500; // twilio limit 1600, leave margin for safety\nconst chunks = [];\nlet cur = '';\n\nfor (const line of lines) {\n  // if adding this line would exceed the chunk size, push current and start new\n  if ((cur + line + '\\n').length > SAFE_CHUNK_SIZE) {\n    if (cur.trim().length > 0) chunks.push(cur.trim());\n    cur = line + '\\n';\n  } else {\n    cur += line + '\\n';\n  }\n}\n// push last\nif (cur.trim().length > 0) chunks.push(cur.trim());\n\n// 6) Return items (one per chunk) with fields Twilio node will use\nreturn chunks.map(chunk => ({ json: { reply: chunk, to: fromNumber } }));"
+      },
+      "id": "98d6aa94-9b90-45f2-9b6e-1d290cf85371",
+      "name": "Format List Response",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        816,
+        -32
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "operation": "delete",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $json.folderId }}",
+          "mode": ""
+        }
+      },
+      "id": "87c92521-2c1b-4b3f-9b66-b61f911f5af5",
+      "name": "Google Drive - Delete File",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 1,
+      "position": [
+        576,
+        256
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "oSPIo1IRdfLPaaHR",
+          "name": "Google Drive account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "return [{ json: { reply: `🗑️ File deleted: ${$json.arg1}` } }];"
+      },
+      "id": "f9350b18-7025-4580-92a8-9be8258fdec4",
+      "name": "Format Delete Response",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        832,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "operation": "update",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $json[\"originalMessage\"].split(\" \")[1] }}\n",
+          "mode": "id"
+        },
+        "updateFields": {
+          "parentId": "={{ $json[\"originalMessage\"].split(\" \")[2] }}"
+        },
+        "options": {}
+      },
+      "id": "953d89b4-e705-4190-ab6e-e1787a91d899",
+      "name": "Google Drive - Move File",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 1,
+      "position": [
+        576,
+        464
+      ],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "oSPIo1IRdfLPaaHR",
+          "name": "Google Drive account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "return [{ json: { reply: `📂 File moved to folder: ${$json.arg2}` } }];"
+      },
+      "id": "25b9d7d4-079f-4129-8c1d-61180e7257e8",
+      "name": "Format Move Response",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        832,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "model": "gpt-4o-mini",
+        "prompt": "Summarize this file content briefly:\n\n{{$json.content}}",
+        "options": {},
+        "requestOptions": {}
+      },
+      "id": "c2692fa5-0684-445d-bf74-06f26f44f240",
+      "name": "OpenAI - Summarize File",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1,
+      "position": [
+        656,
+        736
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "b2KyJtPiqLu93ZWR",
+          "name": "OpenAi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "return [{ json: { reply: `📝 Summary:\\n${$json.text}` } }];"
+      },
+      "id": "d60c2e18-9c81-4279-8cc5-50cf93293701",
+      "name": "Format Summary Response",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        864,
+        736
+      ]
+    },
+    {
+      "parameters": {
+        "from": "whatsapp:+14155238886",
+        "to": "={{ $json.query.From }}",
+        "message": "={{ $json.reply }}",
+        "options": {}
+      },
+      "id": "127f6b23-bf93-493b-a575-d0c0e9dec4f8",
+      "name": "Twilio - Send WhatsApp Response",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [
+        1392,
+        288
+      ],
+      "credentials": {
+        "twilioApi": {
+          "id": "ZUaS39wy6t8BFdDU",
+          "name": "Twilio account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "dataType": "string",
+        "value1": "={{ $json.command }}",
+        "rules": {
+          "rules": [
+            {
+              "value2": "/LIST"
+            },
+            {
+              "value2": "/DELETE",
+              "output": 1
+            },
+            {
+              "value2": "/MOVE",
+              "output": 2
+            },
+            {
+              "value2": "/SUMMARY",
+              "output": 3
+            }
+          ]
+        }
+      },
+      "id": "fa5e7059-baeb-4550-9d02-911d19cbc921",
+      "name": "Command Switch",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 1,
+      "position": [
+        304,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        1104,
+        32
+      ],
+      "id": "91023bec-74ce-4d5d-9791-22982912e72a",
+      "name": "Merge"
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        1088,
+        208
+      ],
+      "id": "6c7faf8d-59cd-4bdc-9df2-5ffaec043f1e",
+      "name": "Merge1"
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        1120,
+        512
+      ],
+      "id": "c684c7f4-f47e-4af0-8f93-ce0937741380",
+      "name": "Merge2"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook - Receive WhatsApp Message": {
+      "main": [
+        [
+          {
+            "node": "Parse Command",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          },
+          {
+            "node": "Merge1",
+            "type": "main",
+            "index": 1
+          },
+          {
+            "node": "Merge2",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Parse Command": {
+      "main": [
+        [
+          {
+            "node": "Command Switch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Command Switch": {
+      "main": [
+        [
+          {
+            "node": "Google Drive - List Files",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Google Drive - Delete File",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Google Drive - Move File",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Google Drive - List Files": {
+      "main": [
+        [
+          {
+            "node": "Format List Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format List Response": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Drive - Delete File": {
+      "main": [
+        [
+          {
+            "node": "Format Delete Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Delete Response": {
+      "main": [
+        [
+          {
+            "node": "Merge1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Drive - Move File": {
+      "main": [
+        [
+          {
+            "node": "Format Move Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Move Response": {
+      "main": [
+        [
+          {
+            "node": "Merge2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI - Summarize File": {
+      "main": [
+        [
+          {
+            "node": "Format Summary Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Summary Response": {
+      "main": [
+        []
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "Twilio - Send WhatsApp Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge1": {
+      "main": [
+        [
+          {
+            "node": "Twilio - Send WhatsApp Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge2": {
+      "main": [
+        [
+          {
+            "node": "Twilio - Send WhatsApp Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "e0585e34-bc29-4e40-929e-5cfd223647fb",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "9034bb583520b0e3bea9f42412cead4c4b0a2c4ab938a5cdd360b826d3784b49"
+  },
+  "id": "9IJE58DvXN0LDOc5",
+  "tags": []
+}
